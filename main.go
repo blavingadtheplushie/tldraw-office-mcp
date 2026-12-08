@@ -165,12 +165,28 @@ func main() {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "script_delete",
-		Description: "Delete one script file of a board's script.",
-	}, func(ctx context.Context, ss *mcp.ServerSession, req *mcp.CallToolParamsFor[ScriptPathArgs]) (*mcp.CallToolResultFor[any], error) {
-		if err := client.ScriptDelete(ctx, req.Arguments.BoardID, req.Arguments.Path); err != nil {
+		Description: "Delete one script file of a board's script. etag: the sha256 from script_list (required by the server's If-Match precondition).",
+	}, func(ctx context.Context, ss *mcp.ServerSession, req *mcp.CallToolParamsFor[ScriptDeleteArgs]) (*mcp.CallToolResultFor[any], error) {
+		if err := client.ScriptDelete(ctx, req.Arguments.BoardID, req.Arguments.Path, req.Arguments.Etag); err != nil {
 			return nil, err
 		}
 		return textResult("deleted " + req.Arguments.Path), nil
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "remove_shapes",
+		Description: "Remove shapes from a board by id (e.g. shape:581a3ba798293471d3b9, from draw_shapes or get_snapshot).",
+	}, func(ctx context.Context, ss *mcp.ServerSession, req *mcp.CallToolParamsFor[RemoveShapesArgs]) (*mcp.CallToolResultFor[any], error) {
+		sess, err := Connect(ctx, client.Base, req.Arguments.BoardID, client.Token)
+		if err != nil {
+			return nil, err
+		}
+		defer sess.Close()
+		res, err := sess.Push(ctx, Diff{Deletes: req.Arguments.ShapeIDs})
+		if err != nil {
+			return nil, err
+		}
+		return textResult(fmt.Sprintf("removed %d shapes (%s)", len(req.Arguments.ShapeIDs), res.Action)), nil
 	})
 
 	// run over stdio, or streamable HTTP if -http given
@@ -204,6 +220,12 @@ type ScriptPathArgs struct {
 	Path    string `json:"path" jsonschema:"Script file path, e.g. schema.js"`
 }
 
+type ScriptDeleteArgs struct {
+	BoardID string `json:"board_id" jsonschema:"Board id (from list_boards)"`
+	Path    string `json:"path" jsonschema:"Script file path to delete"`
+	Etag    string `json:"etag" jsonschema:"sha256 of the current file content, from script_list (server requires If-Match)"`
+}
+
 type ScriptWriteArgs struct {
 	BoardID string `json:"board_id" jsonschema:"Board id (from list_boards)"`
 	Path    string `json:"path" jsonschema:"Script file path; the first file of an empty script MUST be main.js"`
@@ -226,7 +248,7 @@ type ShapeArg struct {
 	Y     float64  `json:"y" jsonschema:"y position"`
 	W     float64  `json:"w,omitempty" jsonschema:"width (geo/text)"`
 	H     float64  `json:"h,omitempty" jsonschema:"height (geo)"`
-	Geo   string   `json:"geo,omitempty" jsonschema:"rectangle|ellipse|triangle|diamond|hexagon|pill|cloud|star|rhombus|oval"`
+	Geo   string   `json:"geo,omitempty" jsonschema:"rectangle|ellipse|triangle|diamond|pentagon|hexagon|octagon|star|rhombus|rhombus-2|oval|trapezoid|arrow-right|arrow-left|arrow-up|arrow-down|x-box|check-box|heart|cloud"`
 	Color string   `json:"color,omitempty" jsonschema:"black|grey|light-violet|violet|blue|light-blue|yellow|orange|green|light-green|red|magenta"`
 	Fill  string   `json:"fill,omitempty" jsonschema:"solid|semi|pattern|none"`
 	Text  string   `json:"text,omitempty" jsonschema:"label text; \\n = new paragraph"`
@@ -237,6 +259,11 @@ type ShapeArg struct {
 type DrawArgs struct {
 	BoardID string     `json:"board_id" jsonschema:"Board id (from list_boards)"`
 	Shapes  []ShapeArg `json:"shapes" jsonschema:"Shapes to draw"`
+}
+
+type RemoveShapesArgs struct {
+	BoardID  string   `json:"board_id" jsonschema:"Board id (from list_boards)"`
+	ShapeIDs []string `json:"shape_ids" jsonschema:"Shape ids to remove (shape:…)"`
 }
 
 // drawShapes connects, finds the page, builds records, pushes them.

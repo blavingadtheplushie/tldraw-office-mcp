@@ -279,13 +279,23 @@ func (c *Client) ScriptWrite(ctx context.Context, boardID, path, content, etag s
 }
 
 // ScriptDelete deletes one script file.
-func (c *Client) ScriptDelete(ctx context.Context, boardID, path string) error {
-	data, code, err := c.do(ctx, "DELETE", "/api/boards/"+boardID+"/script/files/"+path, nil, "")
+func (c *Client) ScriptDelete(ctx context.Context, boardID, path, etag string) error {
+	req, err := http.NewRequest("DELETE", c.Base+"/api/boards/"+boardID+"/script/files/"+path, nil)
 	if err != nil {
 		return err
 	}
-	if code >= 300 {
-		return fmt.Errorf("script delete: HTTP %d: %s", code, truncate(data, 300))
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	if etag != "" {
+		req.Header.Set("If-Match", etag)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("script delete: HTTP %d: %s", resp.StatusCode, truncate(data, 300))
 	}
 	return nil
 }

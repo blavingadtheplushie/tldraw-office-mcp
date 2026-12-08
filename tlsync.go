@@ -15,12 +15,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 )
+
+// debug enables verbose websocket logging to stderr.
+var debug = os.Getenv("TLMCP_DEBUG") != ""
 
 // SerializedSchema is the schema the client declares at connect time. It must
 // be <= the server's versions (the server migrates records up for us).
@@ -83,7 +87,7 @@ type connectMessage struct {
 	ConnectRequestID  string           `json:"connectRequestId"`
 	LastServerClock   float64          `json:"lastServerClock"`
 	ProtocolVersion   int              `json:"protocolVersion"`
-	Schema            SerializedSchema `json:"schema"`
+	Schema            json.RawMessage `json:"schema"`
 }
 
 // networkDiff is the tlsync wire format: {"id": ["put", record] | ["patch", patch] | ["remove"]}.
@@ -144,7 +148,20 @@ type pushResult struct {
 
 // Connect opens a websocket to /connect/:boardId and performs the handshake.
 // The token may be passed as ?token= query param (accepted by the server).
+// The schema is fetched from the board's snapshot endpoint: a hardcoded
+// schema gets rejected with close code 4099 CLIENT_TOO_OLD when the board's
+// sequences are newer than ours.
 func Connect(ctx context.Context, base, boardID, token string) (*Session, error) {
+	// fetch the board's exact schema via the rest snapshot endpoint
+	snap, err := NewClient(base, token).Snapshot(ctx, boardID)
+	if err != nil {
+		return nil, fmt.Errorf("fetch board schema: %w", err)
+	}
+	return ConnectWithSchema(ctx, base, boardID, token, snap.Schema)
+}
+
+// ConnectWithSchema connects with an explicit serialized schema (raw JSON).
+func ConnectWithSchema(ctx context.Context, base, boardID, token string, schema json.RawMessage) (*Session, error) {
 	wsBase := strings.Replace(base, "https://", "wss://", 1)
 	if strings.HasPrefix(base, "http://") {
 		wsBase = strings.Replace(base, "http://", "ws://", 1)
@@ -159,6 +176,9 @@ func Connect(ctx context.Context, base, boardID, token string) (*Session, error)
 		}
 		return nil, fmt.Errorf("ws dial: %w", err)
 	}
+	// the connect reply contains the full board state and can be several MB.
+	// default read limit is 32 KiB, which silently kills big boards.
+	conn.SetReadLimit(64 << 20)
 	s := &Session{
 		conn:      conn,
 		boardID:   boardID,
@@ -172,7 +192,7 @@ func Connect(ctx context.Context, base, boardID, token string) (*Session, error)
 		ConnectRequestID: reqID,
 		LastServerClock:  -1,
 		ProtocolVersion:  8,
-		Schema:           defaultSchema(),
+		Schema:           json.RawMessage(schema),
 	}
 	if err := s.sendJSON(cm); err != nil {
 		conn.Close(websocket.StatusNormalClosure, "bye")
@@ -230,6 +250,11 @@ func (s *Session) readLoop() {
 		if err != nil {
 			s.mu.Lock()
 			s.err = err
+			// fail all pending pushes: nobody will answer them
+			for id, ch := range s.pending {
+				ch <- &pushResult{Action: "error: " + err.Error()}
+				delete(s.pending, id)
+			}
 			s.mu.Unlock()
 			return
 		}
@@ -237,6 +262,9 @@ func (s *Session) readLoop() {
 			continue
 		}
 		msgStr := string(data)
+		if debug {
+			fmt.Fprintf(os.Stderr, "ws recv: %s\n", truncate([]byte(msgStr), 300))
+		}
 		// handle chunked messages
 		if !strings.HasPrefix(msgStr, "{") {
 			assembled, err := assembler.handle(msgStr)
@@ -409,7 +437,11 @@ func (s *Session) Records() map[string]Record {
 
 // Close closes the websocket.
 func (s *Session) Close() error {
-	return s.conn.Close(websocket.StatusNormalClosure, "bye")
+	// NOTE: do NOT send a close frame. The tldraw office server keeps the
+	// session in a ~30s grace period and rejects new connections from the
+	// same user with close code 4099 (session conflict). Just drop the TCP
+	// connection: the server reaps it, and a fresh sessionId avoids clashes.
+	return s.conn.CloseNow()
 }
 
 // Err returns any fatal read error.
