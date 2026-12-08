@@ -205,7 +205,7 @@ func (s *Session) sendJSON(v any) error {
 	if len(data) <= maxChunk {
 		return s.conn.Write(wctx, websocket.MessageText, data)
 	}
-	// split into chunks: "{N}_chunk" with N = remaining chunks after this one
+	// split into chunks: "N_chunk" with N = remaining chunks after this one
 	chunks := (len(data) + maxChunk - 1) / maxChunk
 	for i := 0; i < chunks; i++ {
 		start := i * maxChunk
@@ -214,7 +214,7 @@ func (s *Session) sendJSON(v any) error {
 			end = len(data)
 		}
 		remaining := chunks - i - 1
-		frame := fmt.Sprintf("{%d}_%s", remaining, data[start:end])
+		frame := fmt.Sprintf("%d_%s", remaining, data[start:end])
 		if err := s.conn.Write(wctx, websocket.MessageText, []byte(frame)); err != nil {
 			return err
 		}
@@ -433,12 +433,12 @@ type chunkAssembler struct {
 }
 
 func (a *chunkAssembler) handle(msg string) (*string, error) {
-	// chunk format: {N}_data
+	// chunk format: N_data (N = number of chunks remaining after this one)
 	idx := strings.Index(msg, "_")
-	if idx < 0 || !strings.HasPrefix(msg, "{") {
+	if idx < 0 {
 		return nil, fmt.Errorf("invalid chunk: %q", truncate([]byte(msg), 20))
 	}
-	nStr := msg[1:idx]
+	nStr := msg[:idx]
 	var n int
 	if _, err := fmt.Sscanf(nStr, "%d", &n); err != nil {
 		return nil, fmt.Errorf("invalid chunk number: %q", nStr)
