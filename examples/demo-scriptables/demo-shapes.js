@@ -27,6 +27,24 @@ const card = (bg, border) => ({
 const bigStyle = { fontSize: 40, fontWeight: 700 }
 const smallStyle = { fontSize: 13 }
 
+// getIndicatorPath must return a Path2D (or undefined) — NOT a geometry object.
+function roundedRectPath(w, h, r = 14) {
+  const p = new Path2D()
+  const x = 0
+  const y = 0
+  p.moveTo(x + r, y)
+  p.lineTo(x + w - r, y)
+  p.arcTo(x + w, y, x + w, y + r, r)
+  p.lineTo(x + w, y + h - r)
+  p.arcTo(x + w, y + h, x + w - r, y + h, r)
+  p.lineTo(x + r, y + h)
+  p.arcTo(x, y + h, x, y + h - r, r)
+  p.lineTo(x, y + r)
+  p.arcTo(x, y, x + r, y, r)
+  p.closePath()
+  return p
+}
+
 // ---------- interactive counter ----------
 class DemoCounterUtil extends ShapeUtil {
   static type = 'demo-counter'
@@ -88,7 +106,7 @@ class DemoCounterUtil extends ShapeUtil {
   }
 
   getIndicatorPath(shape) {
-    return new Rectangle2d({ width: shape.props.w, height: shape.props.h, isFilled: true })
+    return roundedRectPath(shape.props.w, shape.props.h)
   }
 }
 
@@ -157,7 +175,7 @@ class DemoTimerUtil extends ShapeUtil {
   }
 
   getIndicatorPath(shape) {
-    return new Rectangle2d({ width: shape.props.w, height: shape.props.h, isFilled: true })
+    return roundedRectPath(shape.props.w, shape.props.h)
   }
 }
 
